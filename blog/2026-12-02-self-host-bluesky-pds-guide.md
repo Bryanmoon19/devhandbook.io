@@ -5,7 +5,7 @@ date: 2026-12-02
 description: "Bluesky isn't one server — it's an open protocol. Here's how to run your own Personal Data Server (PDS), federate with the real network, and own your handle, your posts, and your data on your own hardware."
 tags: ["self-hosting", "bluesky", "atproto", "pds", "federation", "sovereignty", "homelab", "docker", "social-media"]
 author: "Bryan Moon"
-canonical: "https://devhandbook.io/blog/self-host-bluesky-pds-guide"
+canonical: "https://devhandbook.io/blog/2026-12-02-self-host-bluesky-pds-guide/"
 ---
 
 If you've spent any time self-hosting, you already know the pattern: a service gets popular, quietly tightens its grip, and one day you realize your data lives on someone else's box under someone else's rules. We've covered de-Googling, auditing your Cloudflare dependency, and taking back your email. But there's one thing most of us still haven't reclaimed — and it's the thing we check fifty times a day.
