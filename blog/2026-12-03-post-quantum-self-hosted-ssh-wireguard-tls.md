@@ -8,6 +8,8 @@ author: "Bryan Moon"
 canonical: "https://devhandbook.io/blog/2026-12-03-post-quantum-self-hosted-ssh-wireguard-tls/"
 ---
 
+> **Update (Dec 5, 2026):** The NSA has since issued an unprecedented *"immediate transition"* advisory that quietly implicates P-256, Ed25519 and 256-bit ECC specifically. Read the follow-up — [the ordered key-rotation checklist](/blog/2026-12-05-nsa-immediate-pqc-advisory-key-rotation-checklist/) — for what actually changed and what to rotate first.
+
 Here's an uncomfortable thought experiment.
 
 Right now, someone can record every byte of encrypted traffic flowing into and out of your homelab — your SSH sessions, your WireGuard tunnel, your TLS handshakes to internal services — and store it. They can't read it today. But the moment a sufficiently powerful quantum computer exists, a class of math your entire trust stack rests on (RSA, ECDH, ECDSA) falls apart, and every one of those stored packets decrypts retroactively.
