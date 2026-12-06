@@ -284,6 +284,195 @@ server.registerTool(
   }
 );
 
+// ---------- SEC EDGAR (no API key; requires a descriptive User-Agent) ----------
+
+// SEC's fair-access policy requires a User-Agent identifying the requestor.
+const SEC_UA = "devhandbook-finance-mcp/1.0 (self-hosted open-source finance tool)";
+
+// Resolve a ticker to its SEC CIK (10-digit zero-padded) via the official
+// company_tickers.json map. Fetched once and cached in-memory.
+let _tickerToCik = null;
+async function tickerToCik(symbol) {
+  if (!_tickerToCik) {
+    const url = "https://www.sec.gov/files/company_tickers.json";
+    const res = await fetch(url, { headers: { "User-Agent": SEC_UA } });
+    if (!res.ok) throw new Error(`SEC company_tickers returned HTTP ${res.status}`);
+    const data = await res.json();
+    _tickerToCik = {};
+    for (const v of Object.values(data)) {
+      _tickerToCik[v.ticker] = String(v.cik_str).padStart(10, "0");
+    }
+  }
+  const cik = _tickerToCik[symbol];
+  if (!cik) throw new Error(`No SEC CIK found for ticker "${symbol}".`);
+  return cik;
+}
+
+// ---------- Tool: sec_filings ----------
+
+server.registerTool(
+  "sec_filings",
+  {
+    title: "SEC Filings",
+    description:
+      "List a company's most recent SEC filings (form, filing date, report period, accession number, primary document, XBRL flag) from EDGAR. Useful for spotting late filings, 8-Ks, or the latest 10-Q/10-K. Example: sec_filings(symbol='NVDA', limit=10).",
+    inputSchema: {
+      symbol: z.string().describe("Ticker symbol."),
+      limit: z.number().int().min(1).max(30).default(10).describe("Max filings to return."),
+    },
+  },
+  async ({ symbol, limit }) => {
+    const sym = symbol.trim().toUpperCase();
+    try {
+      const cik = await tickerToCik(sym);
+      const url = `https://data.sec.gov/submissions/CIK${cik}.json`;
+      const res = await fetch(url, { headers: { "User-Agent": SEC_UA } });
+      if (!res.ok) throw new Error(`EDGAR submissions returned HTTP ${res.status}`);
+      const data = await res.json();
+      const recent = data.filings.recent;
+      const filings = [];
+      for (let i = 0; i < recent.form.length && filings.length < limit; i++) {
+        filings.push({
+          form: recent.form[i],
+          filingDate: recent.filingDate[i],
+          reportDate: recent.reportDate[i],
+          accessionNumber: recent.accessionNumber[i],
+          primaryDocument: recent.primaryDocument[i],
+          isXBRL: recent.isXBRL[i] === 1,
+        });
+      }
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({ symbol: sym, cik, name: data.name, filings }, null, 2),
+        }],
+      };
+    } catch (e) {
+      return { content: [{ type: "text", text: JSON.stringify({ symbol: sym, error: e.message }, null, 2) }], isError: true };
+    }
+  }
+);
+
+// ---------- Tool: sec_financials ----------
+
+// "Revenue" is reported under different tags depending on industry and ASC 606
+// adoption. Banks (e.g. WFC) stopped filing `Revenues` in 2020 and report
+// interest income + non-interest income instead; most others file
+// `RevenueFromContractWithCustomerExcludingAssessedTax`. Use a priority chain so
+// we never surface a stale/abandoned tag labelled as "total revenue".
+const REVENUE_TAGS = [
+  { tag: "RevenueFromContractWithCustomerExcludingAssessedTax", label: "Revenue (ASC 606)" },
+  { tag: "Revenues", label: "Total revenue" },
+  { tag: "InterestAndDividendIncomeOperating", label: "Interest & dividend income" },
+];
+
+const FINANCIAL_TAGS = {
+  NetIncomeLoss: "Net income (loss)",
+  OperatingIncomeLoss: "Operating income (loss)",
+  GrossProfit: "Gross profit",
+  Assets: "Total assets",
+  Liabilities: "Total liabilities",
+  StockholdersEquity: "Stockholders' equity",
+  CashAndCashEquivalentsAtCarryingValue: "Cash & equivalents",
+};
+
+// Max age (days) a reported figure may lag the company's most recent reported
+// period before we treat it as stale and drop it. Handles companies that switch
+// tags (banks abandoning `Revenues`) without surfacing a years-old figure.
+const MAX_STALENESS_DAYS = 400;
+const DAY_MS = 86400000;
+
+function latestUsd(units) {
+  const usd = units?.USD;
+  if (!usd || usd.length === 0) return null;
+  return usd.reduce((a, b) => (b.end > a.end ? b : a));
+}
+
+function toRow(tag, label, latest) {
+  return {
+    label,
+    value: latest.val,
+    periodEnd: latest.end,
+    form: latest.form,
+    fiscalYear: latest.fy,
+    fiscalPeriod: latest.fp,
+  };
+}
+
+async function latestFinancials(symbol) {
+  const cik = await tickerToCik(symbol);
+  const url = `https://data.sec.gov/api/xbrl/companyfacts/CIK${cik}.json`;
+  const res = await fetch(url, { headers: { "User-Agent": SEC_UA } });
+  if (!res.ok) throw new Error(`EDGAR companyfacts returned HTTP ${res.status}`);
+  const data = await res.json();
+  const facts = data.facts["us-gaap"] ?? {};
+
+  // Reference period = the most recent period end across the balance-sheet
+  // tags (these are consistently filed, unlike revenue).
+  let refEnd = null;
+  for (const tag of ["NetIncomeLoss", "Assets", "Liabilities", "StockholdersEquity"]) {
+    const latest = latestUsd(facts[tag]?.units);
+    if (latest && (!refEnd || latest.end > refEnd)) refEnd = latest.end;
+  }
+
+  const isFresh = (latest) => {
+    if (!latest || !refEnd) return false;
+    const ageMs = new Date(refEnd) - new Date(latest.end);
+    return ageMs >= 0 && ageMs <= MAX_STALENESS_DAYS * DAY_MS;
+  };
+
+  const out = {};
+
+  // Revenue: pick the fresh tag whose period end is CLOSEST to the reference
+  // period (most current). A fixed priority order is wrong for banks: JPM files
+  // `Revenues` only annually (FY), so `Revenues` would win over the fresher
+  // quarterly `InterestAndDividendIncomeOperating` and mix FY revenue with Q3
+  // net income. Closest-to-ref avoids that.
+  let bestRevenue = null;
+  for (const { tag, label } of REVENUE_TAGS) {
+    const latest = latestUsd(facts[tag]?.units);
+    if (!isFresh(latest)) continue;
+    const ageMs = new Date(refEnd) - new Date(latest.end);
+    if (!bestRevenue || ageMs < bestRevenue.ageMs) {
+      bestRevenue = { ageMs, row: toRow(tag, label, latest) };
+    }
+  }
+  if (bestRevenue) out.revenue = bestRevenue.row;
+
+  for (const [tag, label] of Object.entries(FINANCIAL_TAGS)) {
+    const latest = latestUsd(facts[tag]?.units);
+    if (isFresh(latest)) out[tag] = toRow(tag, label, latest);
+  }
+
+  return out;
+}
+
+server.registerTool(
+  "sec_financials",
+  {
+    title: "SEC Financials",
+    description:
+      "Latest reported GAAP financials from SEC XBRL company facts (revenue, net income, operating income, gross profit, assets, liabilities, equity, cash). Sourced from EDGAR, so it reflects filed figures (not live market data). Example: sec_financials(symbol='NVDA').",
+    inputSchema: {
+      symbol: z.string().describe("Ticker symbol."),
+    },
+  },
+  async ({ symbol }) => {
+    const sym = symbol.trim().toUpperCase();
+    try {
+      const financials = await latestFinancials(sym);
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({ symbol: sym, financials }, null, 2),
+        }],
+      };
+    } catch (e) {
+      return { content: [{ type: "text", text: JSON.stringify({ symbol: sym, error: e.message }, null, 2) }], isError: true };
+    }
+  }
+);
+
 // ---------- Boot ----------
 
 const transport = new StdioServerTransport();

@@ -1,7 +1,7 @@
 {
   "name": "devhandbook-finance-mcp",
-  "version": "1.0.0",
-  "description": "A finance-aware MCP server for local LLMs — quotes, price history, symbol search, and a market digest, sourced from Yahoo Finance's public chart endpoint. No API key, fully self-hostable.",
+  "version": "1.1.0",
+  "description": "A finance-aware MCP server for local LLMs — quotes, price history, symbol search, a market digest, and SEC EDGAR filing/financials lookups. Sourced from Yahoo Finance's public chart endpoint and the SEC's public EDGAR API. No API key, fully self-hostable.",
   "type": "module",
   "bin": {
     "devhandbook-finance-mcp": "./index.js"

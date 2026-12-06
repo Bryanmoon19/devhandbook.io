@@ -37,7 +37,7 @@ test("tools/list returns 4 tools", async () => {
   const list = responses.find((r) => r.id === 2);
   assert.ok(list, "tools/list response present");
   const names = list.result.tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ["digest", "history", "quote", "search"]);
+  assert.deepEqual(names, ["digest", "history", "quote", "search", "sec_filings", "sec_financials"]);
 });
 
 test("quote returns a structured quote for a valid ticker", async () => {
@@ -81,4 +81,42 @@ test("digest returns indices and a watchlist", async () => {
   assert.ok(Array.isArray(d.indices) && d.indices.length > 0);
   assert.ok(Array.isArray(d.watchlist) && d.watchlist.length === 1);
   assert.equal(d.watchlist[0].symbol, "WFC");
+});
+
+test("sec_filings lists recent filings for a valid ticker", async () => {
+  const responses = await rpcRequest([...HANDSHAKE, call(2, "sec_filings", { symbol: "NVDA", limit: 3 })]);
+  const res = responses.find((r) => r.id === 2);
+  const f = JSON.parse(res.result.content[0].text);
+  assert.equal(f.symbol, "NVDA");
+  assert.ok(f.cik, "cik present");
+  assert.ok(Array.isArray(f.filings) && f.filings.length === 3);
+  assert.ok(f.filings.every((x) => x.form && x.filingDate && x.accessionNumber));
+});
+
+test("sec_filings returns an error for a bogus ticker", async () => {
+  const responses = await rpcRequest([...HANDSHAKE, call(2, "sec_filings", { symbol: "ZZZZZZZZZZ" })]);
+  const res = responses.find((r) => r.id === 2);
+  const f = JSON.parse(res.result.content[0].text);
+  assert.ok(f.error, "bogus ticker should produce an error field");
+});
+
+test("sec_financials returns GAAP financials with a fresh revenue figure", async () => {
+  const responses = await rpcRequest([...HANDSHAKE, call(2, "sec_financials", { symbol: "WFC" })]);
+  const res = responses.find((r) => r.id === 2);
+  const f = JSON.parse(res.result.content[0].text);
+  assert.equal(f.symbol, "WFC");
+  assert.ok(f.financials.NetIncomeLoss, "net income present");
+  assert.equal(typeof f.financials.NetIncomeLoss.value, "number");
+  assert.ok(f.financials.revenue, "revenue present");
+  // WFC abandoned the `Revenues` tag in 2020; the revenue figure must be recent,
+  // not the stale 2020 value. Assert period end is within the last ~2 years.
+  const revYear = Number(f.financials.revenue.periodEnd.slice(0, 4));
+  assert.ok(revYear >= 2025, `revenue periodEnd ${f.financials.revenue.periodEnd} should be recent, not stale`);
+});
+
+test("sec_financials returns an error for a bogus ticker", async () => {
+  const responses = await rpcRequest([...HANDSHAKE, call(2, "sec_financials", { symbol: "ZZZZZZZZZZ" })]);
+  const res = responses.find((r) => r.id === 2);
+  const f = JSON.parse(res.result.content[0].text);
+  assert.ok(f.error, "bogus ticker should produce an error field");
 });

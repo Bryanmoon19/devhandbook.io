@@ -5,8 +5,10 @@ A **finance-aware MCP server** for local LLMs. Exposes market data to any MCP cl
 **no API key required**.
 
 No third-party cloud, no secrets: it reads Yahoo Finance's public chart endpoint
-(`v8/finance/chart`) which is stable and does not require auth. This is the "finance ×
-self-hosting" building block — your banking/market insight, on your own hardware.
+(`v8/finance/chart`) which is stable and does not require auth, plus the SEC's
+public EDGAR API (`data.sec.gov`) which requires only a descriptive User-Agent
+(no API key). This is the "finance × self-hosting" building block — your
+banking/market insight, on your own hardware.
 
 ## Tools
 
@@ -16,6 +18,8 @@ self-hosting" building block — your banking/market insight, on your own hardwa
 | `history`  | Daily closes for the last N days + momentum stats (window return, % off 52w high/low, SMA20/50). |
 | `search`   | Resolve a company name → ticker + exchange.                           |
 | `digest`   | One-shot snapshot: S&P 500, Nasdaq, Dow, VIX, 10yr yield + a watchlist. |
+| `sec_filings`   | List a company's recent SEC filings (form, date, period, accession #, primary doc, XBRL flag) from EDGAR. |
+| `sec_financials` | Latest filed GAAP financials from SEC XBRL facts (revenue, net income, operating income, assets, liabilities, equity, cash). |
 
 ## Why this exists
 
@@ -60,7 +64,21 @@ quote(symbols=['NVDA','MU'])
 history(symbol='NVDA', range='3mo')
 search(query='wells fargo')
 digest(symbols=['WFC','COIN'])
+sec_filings(symbol='NVDA', limit=10)
+sec_financials(symbol='WFC')
 ```
+
+## SEC EDGAR notes
+
+- **No API key** — EDGAR's fair-access policy requires only a descriptive User-Agent,
+  which the server sets. Respect the 10 requests/second limit by not hammering it.
+- **`sec_filings`** surfaces late filings (e.g. an `NT 10-Q`) directly — useful for
+  catching exactly the kind of disclosure event that moves a ticker before the
+  numbers land.
+- **`sec_financials`** reports *filed* figures, not live market data. "Revenue" is
+  resolved with a tag-priority chain (ASC 606 → `Revenues` → interest income) plus a
+  staleness filter, so banks that abandoned `Revenues` in 2020 (e.g. WFC) don't return
+  a years-old number labelled "total revenue".
 
 ## Notes
 
